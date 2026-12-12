@@ -743,7 +743,7 @@ bool isArchiveName(String name) {
 class AppSettings {
   bool biometric;
   double fontSize;
-  String theme; // dark_blue / black / green
+  String theme; // kTermThemes 中的主题 id
   int timeout;
   bool keepScreenOn;
   bool autoReconnect;
@@ -786,32 +786,80 @@ Future<void> saveSetting(String key, Object value) async {
   if (value is String) await p.setString(key, value);
 }
 
-/// 终端配色主题
-TerminalTheme terminalThemeOf(String name) {
-  const base = TerminalThemes.defaultTheme;
-  TerminalTheme variant(Color bg, Color fg, Color cursor) => TerminalTheme(
-        cursor: cursor, selection: base.selection,
-        foreground: fg, background: bg,
-        black: base.black, red: base.red, green: base.green,
-        yellow: base.yellow, blue: base.blue, magenta: base.magenta,
-        cyan: base.cyan, white: base.white,
-        brightBlack: base.brightBlack, brightRed: base.brightRed,
-        brightGreen: base.brightGreen, brightYellow: base.brightYellow,
-        brightBlue: base.brightBlue, brightMagenta: base.brightMagenta,
-        brightCyan: base.brightCyan, brightWhite: base.brightWhite,
-        searchHitBackground: base.searchHitBackground,
-        searchHitBackgroundCurrent: base.searchHitBackgroundCurrent,
-        searchHitForeground: base.searchHitForeground,
-      );
-  switch (name) {
-    case 'black':
-      return variant(Colors.black, Colors.white, Colors.white70);
-    case 'green':
-      return variant(const Color(0xFF0A1A10), const Color(0xFF7EE787),
-          const Color(0xFF3FB950));
-    default: // dark_blue 深色蓝
-      return variant(kBg, const Color(0xFFC9D1D9), kAccent);
+/// 终端配色主题定义
+class TermThemeDef {
+  final String id;
+  final String name;
+  final TerminalTheme theme;
+  const TermThemeDef(this.id, this.name, this.theme);
+}
+
+TerminalTheme _tt(int bg, int fg, int cursor, int sel, List<int> ansi) {
+  Color c(int v) => Color(0xFF000000 | v);
+  return TerminalTheme(
+    cursor: c(cursor), selection: c(sel),
+    foreground: c(fg), background: c(bg),
+    black: c(ansi[0]), red: c(ansi[1]), green: c(ansi[2]), yellow: c(ansi[3]),
+    blue: c(ansi[4]), magenta: c(ansi[5]), cyan: c(ansi[6]), white: c(ansi[7]),
+    brightBlack: c(ansi[8]), brightRed: c(ansi[9]), brightGreen: c(ansi[10]),
+    brightYellow: c(ansi[11]), brightBlue: c(ansi[12]),
+    brightMagenta: c(ansi[13]), brightCyan: c(ansi[14]),
+    brightWhite: c(ansi[15]),
+    searchHitBackground: c(sel), searchHitBackgroundCurrent: c(cursor),
+    searchHitForeground: c(bg),
+  );
+}
+
+/// 全部终端主题（ANSI 16 色取各主题标准色值）
+final List<TermThemeDef> kTermThemes = [
+  TermThemeDef('dark_blue', '深色蓝', _tt(0x0D1117, 0xC9D1D9, 0x58A6FF, 0x264F78,
+      [0x484F58,0xFF7B72,0x3FB950,0xD29922,0x58A6FF,0xBC8CFF,0x39C5CF,0xB1BAC4,
+       0x6E7681,0xFFA198,0x56D364,0xE3B341,0x79C0FF,0xD2A8FF,0x56D4DD,0xF0F6FC])),
+  TermThemeDef('black', '纯黑', _tt(0x000000, 0xFFFFFF, 0xFFFFFF, 0x444444,
+      [0x000000,0xCD0000,0x00CD00,0xCDCD00,0x0000EE,0xCD00CD,0x00CDCD,0xE5E5E5,
+       0x7F7F7F,0xFF0000,0x00FF00,0xFFFF00,0x5C5CFF,0xFF00FF,0x00FFFF,0xFFFFFF])),
+  TermThemeDef('green', '护眼绿', _tt(0x0A1A10, 0x7EE787, 0x3FB950, 0x1F4D2E,
+      [0x0D2818,0xFF7B72,0x3FB950,0xD29922,0x58A6FF,0xBC8CFF,0x39C5CF,0xAFF5B4,
+       0x2EA043,0xFFA198,0x56D364,0xE3B341,0x79C0FF,0xD2A8FF,0x56D4DD,0xD3F8DB])),
+  TermThemeDef('dracula', 'Dracula', _tt(0x282A36, 0xF8F8F2, 0xF8F8F2, 0x44475A,
+      [0x21222C,0xFF5555,0x50FA7B,0xF1FA8C,0xBD93F9,0xFF79C6,0x8BE9FD,0xF8F8F2,
+       0x6272A4,0xFF6E6E,0x69FF94,0xFFFFA5,0xD6ACFF,0xFF92DF,0xA4FFFF,0xFFFFFF])),
+  TermThemeDef('one_dark', 'One Dark', _tt(0x282C34, 0xABB2BF, 0x528BFF, 0x3E4451,
+      [0x282C34,0xE06C75,0x98C379,0xE5C07B,0x61AFEF,0xC678DD,0x56B6C2,0xABB2BF,
+       0x5C6370,0xE06C75,0x98C379,0xE5C07B,0x61AFEF,0xC678DD,0x56B6C2,0xFFFFFF])),
+  TermThemeDef('solarized_dark', 'Solarized Dark',
+      _tt(0x002B36, 0x839496, 0x93A1A1, 0x073642,
+      [0x073642,0xDC322F,0x859900,0xB58900,0x268BD2,0xD33682,0x2AA198,0xEEE8D5,
+       0x002B36,0xCB4B16,0x586E75,0x657B83,0x839496,0x6C71C4,0x93A1A1,0xFDF6E3])),
+  TermThemeDef('solarized_light', 'Solarized Light',
+      _tt(0xFDF6E3, 0x657B83, 0x586E75, 0xEEE8D5,
+      [0x073642,0xDC322F,0x859900,0xB58900,0x268BD2,0xD33682,0x2AA198,0x93A1A1,
+       0x839496,0xCB4B16,0x586E75,0x657B83,0x268BD2,0x6C71C4,0x2AA198,0x002B36])),
+  TermThemeDef('monokai', 'Monokai', _tt(0x272822, 0xF8F8F2, 0xF8F8F0, 0x49483E,
+      [0x272822,0xF92672,0xA6E22E,0xF4BF75,0x66D9EF,0xAE81FF,0xA1EFE4,0xF8F8F2,
+       0x75715E,0xF92672,0xA6E22E,0xF4BF75,0x66D9EF,0xAE81FF,0xA1EFE4,0xF9F8F5])),
+  TermThemeDef('nord', 'Nord', _tt(0x2E3440, 0xD8DEE9, 0xD8DEE9, 0x434C5E,
+      [0x3B4252,0xBF616A,0xA3BE8C,0xEBCB8B,0x81A1C1,0xB48EAD,0x88C0D0,0xE5E9F0,
+       0x4C566A,0xBF616A,0xA3BE8C,0xEBCB8B,0x81A1C1,0xB48EAD,0x8FBCBB,0xECEFF4])),
+  TermThemeDef('tokyo_night', 'Tokyo Night',
+      _tt(0x1A1B26, 0xC0CAF5, 0xC0CAF5, 0x283457,
+      [0x15161E,0xF7768E,0x9ECE6A,0xE0AF68,0x7AA2F7,0xBB9AF7,0x7DCFFF,0xA9B1D6,
+       0x414868,0xF7768E,0x9ECE6A,0xE0AF68,0x7AA2F7,0xBB9AF7,0x7DCFFF,0xC0CAF5])),
+  TermThemeDef('gruvbox', 'Gruvbox Dark', _tt(0x282828, 0xEBDBB2, 0xEBDBB2, 0x504945,
+      [0x282828,0xCC241D,0x98971A,0xD79921,0x458588,0xB16286,0x689D6A,0xA89984,
+       0x928374,0xFB4934,0xB8BB26,0xFABD2F,0x83A598,0xD3869B,0x8EC07C,0xEBDBB2])),
+  TermThemeDef('catppuccin', 'Catppuccin Mocha',
+      _tt(0x1E1E2E, 0xCDD6F4, 0xF5E0DC, 0x585B70,
+      [0x45475A,0xF38BA8,0xA6E3A1,0xF9E2AF,0x89B4FA,0xF5C2E7,0x94E2D5,0xBAC2DE,
+       0x585B70,0xF38BA8,0xA6E3A1,0xF9E2AF,0x89B4FA,0xF5C2E7,0x94E2D5,0xA6ADC8])),
+];
+
+/// 按 id 取终端主题，未知 id 回退深色蓝
+TerminalTheme terminalThemeOf(String id) {
+  for (final t in kTermThemes) {
+    if (t.id == id) return t.theme;
   }
+  return kTermThemes.first.theme;
 }
 
 /// 保持屏幕常亮（原生 FLAG_KEEP_SCREEN_ON）
@@ -839,8 +887,8 @@ Future<Directory> downloadDir() async {
 
 /// 应用内更新：检查 weshoes.cn 上的 version.json，下载 APK 后调系统安装
 const kUpdateCheckUrl = 'https://weshoes.cn/app/mobile-ssh/version.json';
-const kFallbackVersionCode = 5;
-const kFallbackVersionName = '1.4.0';
+const kFallbackVersionCode = 6;
+const kFallbackVersionName = '1.4.1';
 const _installerChannel = MethodChannel('mobile_ssh/installer');
 
 Future<({int code, String name})> currentAppVersion() async {
@@ -974,7 +1022,7 @@ Future<void> _downloadAndInstall(BuildContext context, String apkUrl,
         .invokeMethod<String>('installApk', {'path': file.path});
     if (dialogOpen && context.mounted) Navigator.pop(context);
     if (r == 'need_permission' && context.mounted) {
-      snack(context, '请先允许本应用「安装未知应用」，然后回首页点「检查更新」重试');
+      snack(context, '请先允许本应用「安装未知应用」，然后到设置里点「检查更新」重试');
       if (force) {
         // 强制更新：授权后回来仍可通过手动检查继续
       }
@@ -1125,14 +1173,6 @@ class _HostListScreenState extends State<HostListScreen> {
         child: const Icon(Icons.add, color: Colors.white),
       ),
       body: Column(children: [
-        ListTile(
-          leading: const Icon(Icons.system_update, color: kAccent),
-          title: const Text('检查更新'),
-          subtitle: const Text('当前版本 $kFallbackVersionName'),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () => checkForUpdate(context, manual: true),
-        ),
-        const Divider(height: 1),
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
           child: TextField(
@@ -3534,34 +3574,75 @@ class _SettingsScreenState extends State<SettingsScreen> {
           leading: Icon(Icons.palette, color: kAccent),
           title: Text('终端配色主题'),
         ),
-        for (final t in const [
-          ('dark_blue', '深色蓝', Color(0xFF0D1117), Color(0xFFC9D1D9)),
-          ('black', '纯黑', Colors.black, Colors.white),
-          ('green', '护眼绿', Color(0xFF0A1A10), Color(0xFF7EE787)),
-        ])
-          RadioListTile<String>(
-            value: t.$1,
-            groupValue: _st.theme,
-            onChanged: (v) {
-              if (v == null) return;
-              setState(() => _st.theme = v);
-              saveSetting('term_theme', v);
-            },
-            title: Row(children: [
-              Container(
-                width: 44, height: 26,
-                decoration: BoxDecoration(
-                  color: t.$3,
-                  border: Border.all(color: Colors.white24),
-                  borderRadius: BorderRadius.circular(4),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 3,
+              mainAxisSpacing: 10,
+              crossAxisSpacing: 10,
+              childAspectRatio: 0.95,
+            ),
+            itemCount: kTermThemes.length,
+            itemBuilder: (context, i) {
+              final t = kTermThemes[i];
+              final th = t.theme;
+              final selected = _st.theme == t.id;
+              return InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: () {
+                  setState(() => _st.theme = t.id);
+                  saveSetting('term_theme', t.id);
+                },
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: th.background,
+                    border: Border.all(
+                      color: selected ? kAccent : Colors.white24,
+                      width: selected ? 2 : 1,
+                    ),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  padding: const EdgeInsets.all(8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(children: [
+                        Text('Aa',
+                            style: TextStyle(
+                                color: th.foreground,
+                                fontSize: 15,
+                                fontWeight: FontWeight.bold)),
+                        const Spacer(),
+                        if (selected)
+                          const Icon(Icons.check_circle,
+                              color: kAccent, size: 18),
+                      ]),
+                      const SizedBox(height: 6),
+                      Row(children: [
+                        for (final c in [th.red, th.green, th.yellow, th.blue, th.magenta, th.cyan])
+                          Container(
+                            width: 11, height: 11,
+                            margin: const EdgeInsets.only(right: 4),
+                            decoration: BoxDecoration(
+                                color: c, shape: BoxShape.circle),
+                          ),
+                      ]),
+                      const Spacer(),
+                      Text(t.name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              color: th.foreground, fontSize: 12)),
+                    ],
+                  ),
                 ),
-                alignment: Alignment.center,
-                child: Text('Aa', style: TextStyle(color: t.$4, fontSize: 13)),
-              ),
-              const SizedBox(width: 12),
-              Text(t.$2),
-            ]),
+              );
+            },
           ),
+        ),
         _section('连接'),
         ListTile(
           leading: const Icon(Icons.timer, color: kAccent),
