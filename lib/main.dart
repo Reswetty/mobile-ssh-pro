@@ -142,6 +142,15 @@ class _BiometricGateScreenState extends State<BiometricGateScreen> {
 }
 
 /// 服务器配置
+/// 面板快捷方式（宝塔 / n8n 等网页后台）
+class WebShortcut {
+  String name, url;
+  WebShortcut({required this.name, required this.url});
+  Map<String, dynamic> toJson() => {'name': name, 'url': url};
+  factory WebShortcut.fromJson(Map<String, dynamic> j) =>
+      WebShortcut(name: j['name'] ?? '', url: j['url'] ?? '');
+}
+
 class SSHHost {
   String id, name, host, username, password, privateKey;
   int port;
@@ -153,6 +162,7 @@ class SSHHost {
   int proxyPort;
   String keyId; // 密钥库中选中的密钥 id，空=手动粘贴私钥/密码
   String hostKeyType, hostKeyFingerprint; // 已信任的主机密钥指纹
+  List<WebShortcut> webLinks; // 面板快捷方式
   SSHHost({
     required this.id, required this.name, required this.host,
     this.port = 22, this.username = 'root',
@@ -161,6 +171,7 @@ class SSHHost {
     this.proxyType = 'none', this.proxyHost = '', this.proxyPort = 1080,
     this.proxyUser = '', this.proxyPass = '',
     this.keyId = '', this.hostKeyType = '', this.hostKeyFingerprint = '',
+    this.webLinks = const [],
   });
   Map<String, dynamic> toJson() => {
         'id': id, 'name': name, 'host': host, 'port': port,
@@ -172,6 +183,7 @@ class SSHHost {
         'proxyPass': proxyPass, 'keyId': keyId,
         'hostKeyType': hostKeyType,
         'hostKeyFingerprint': hostKeyFingerprint,
+        'webLinks': webLinks.map((e) => e.toJson()).toList(),
       };
   factory SSHHost.fromJson(Map<String, dynamic> j) => SSHHost(
         id: j['id'] ?? '', name: j['name'] ?? '', host: j['host'] ?? '',
@@ -190,6 +202,10 @@ class SSHHost {
         keyId: j['keyId'] ?? '',
         hostKeyType: j['hostKeyType'] ?? '',
         hostKeyFingerprint: j['hostKeyFingerprint'] ?? '',
+        // v1.4 新增，旧数据没有时为空列表
+        webLinks: (j['webLinks'] as List? ?? [])
+            .map((e) => WebShortcut.fromJson(e as Map<String, dynamic>))
+            .toList(),
       );
 }
 
@@ -586,6 +602,7 @@ Future<SSHClient> connectSSH(SSHHost h, {BuildContext? context}) async {
     username: h.username,
     identities: identities,
     onPasswordRequest: () => h.password.isEmpty ? null : h.password,
+    keepAliveInterval: const Duration(seconds: 15), // 后台保活心跳
     onVerifyHostKey: (type, fingerprint) =>
         verifyHostKey(context, h, type, fingerprint),
   );
@@ -613,6 +630,113 @@ String fmtSize(int? bytes) {
 void snack(BuildContext context, String msg) {
   ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(msg), duration: const Duration(seconds: 4)));
+}
+
+/// Shell 单引号转义（防空格/中文/特殊字符路径出错）
+String shellQuote(String s) => "'${s.replaceAll("'", "'\\''")}'";
+
+/// 网址自动补 https:// 前缀
+String normalizeUrl(String u) {
+  final t = u.trim();
+  if (t.isEmpty) return t;
+  if (t.startsWith('http://') || t.startsWith('https://')) return t;
+  return 'https://$t';
+}
+
+/// 用系统浏览器打开网址（原生 Intent）
+Future<bool> openExternalUrl(String url) async {
+  try {
+    final r = await _installerChannel
+        .invokeMethod<String>('openUrl', {'url': normalizeUrl(url)});
+    return r == 'ok';
+  } catch (_) {
+    return false;
+  }
+}
+
+/// 跳系统电池优化设置（引导设为不限制，后台保活）
+Future<void> openBatterySettings() async {
+  try {
+    await _installerChannel.invokeMethod('openBatterySettings');
+  } catch (_) {}
+}
+
+/// 在服务器执行一条命令，返回 (退出码, 标准输出, 标准错误)
+Future<({int? code, String out, String err})> runRemote(
+    SSHClient client, String command,
+    {Duration timeout = const Duration(seconds: 30)}) async {
+  final session = await client.execute(command);
+  final outF = session.stdout.cast<List<int>>().transform(utf8.decoder).join();
+  final errF = session.stderr.cast<List<int>>().transform(utf8.decoder).join();
+  await session.done.timeout(timeout);
+  return (code: session.exitCode, out: await outF, err: await errF);
+}
+
+/// Docker 容器信息
+class DockerContainer {
+  String id, name, image, status, ports, runningFor;
+  DockerContainer(this.id, this.name, this.image, this.status, this.ports,
+      this.runningFor);
+  bool get running => status.startsWith('Up');
+}
+
+/// 解析 docker ps --format '{{.ID}}|{{.Names}}|...' 输出
+List<DockerContainer> parseDockerPs(String out) {
+  final list = <DockerContainer>[];
+  for (final line in out.split('\n')) {
+    final t = line.trim();
+    if (t.isEmpty) continue;
+    final p = t.split('|');
+    if (p.length < 4) continue;
+    list.add(DockerContainer(
+      p[0].trim(), p[1].trim(), p[2].trim(), p[3].trim(),
+      p.length > 4 ? p[4].trim() : '',
+      p.length > 5 ? p[5].trim() : '',
+    ));
+  }
+  list.sort((a, b) {
+    if (a.running != b.running) return a.running ? -1 : 1;
+    return a.name.compareTo(b.name);
+  });
+  return list;
+}
+
+/// 解析 docker stats --no-stream --format 输出，返回 名称 -> (CPU%, 内存用量, 内存%)
+Map<String, ({String cpu, String mem, String memPct})> parseDockerStats(
+    String out) {
+  final map = <String, ({String cpu, String mem, String memPct})>{};
+  for (final line in out.split('\n')) {
+    final t = line.trim();
+    if (t.isEmpty) continue;
+    final p = t.split('|');
+    if (p.length < 4) continue;
+    map[p[0].trim()] =
+        (cpu: p[1].trim(), mem: p[2].trim(), memPct: p[3].trim());
+  }
+  return map;
+}
+
+const _textExts = {
+  'txt', 'md', 'log', 'conf', 'config', 'ini', 'yaml', 'yml', 'json',
+  'xml', 'sh', 'py', 'js', 'ts', 'html', 'css', 'php', 'env', 'toml',
+  'properties', 'service', 'socket', 'timer', 'list', 'rules', 'sql',
+  'c', 'h', 'cpp', 'java', 'go', 'rs', 'dart', 'kt', 'swift', 'rb',
+};
+
+bool isTextFileName(String name) {
+  final lower = name.toLowerCase();
+  if (!lower.contains('.')) {
+    return const {'dockerfile', 'makefile', 'readme', 'license', 'hosts'}
+        .contains(lower);
+  }
+  return _textExts.contains(lower.split('.').last);
+}
+
+bool isArchiveName(String name) {
+  final l = name.toLowerCase();
+  return l.endsWith('.tar.gz') || l.endsWith('.tgz') || l.endsWith('.tar') ||
+      l.endsWith('.zip') || l.endsWith('.gz') || l.endsWith('.bz2') ||
+      l.endsWith('.xz');
 }
 
 /// 应用设置（持久化到 shared_preferences）
@@ -715,8 +839,8 @@ Future<Directory> downloadDir() async {
 
 /// 应用内更新：检查 weshoes.cn 上的 version.json，下载 APK 后调系统安装
 const kUpdateCheckUrl = 'https://weshoes.cn/app/mobile-ssh/version.json';
-const kFallbackVersionCode = 4;
-const kFallbackVersionName = '1.3.0';
+const kFallbackVersionCode = 5;
+const kFallbackVersionName = '1.4.0';
 const _installerChannel = MethodChannel('mobile_ssh/installer');
 
 Future<({int code, String name})> currentAppVersion() async {
@@ -1075,6 +1199,14 @@ class _HostListScreenState extends State<HostListScreen> {
                             subtitle: Text(sub),
                             trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                               IconButton(
+                                icon: const Icon(Icons.view_in_ar,
+                                    color: Color(0xFF2496ED)),
+                                tooltip: 'Docker 管理',
+                                onPressed: () => Navigator.push(context,
+                                    MaterialPageRoute(
+                                        builder: (_) => DockerScreen(host: h))),
+                              ),
+                              IconButton(
                                 icon: const Icon(Icons.monitor_heart,
                                     color: Colors.orangeAccent),
                                 tooltip: '状态监控',
@@ -1101,6 +1233,16 @@ class _HostListScreenState extends State<HostListScreen> {
                               ),
                               PopupMenuButton<String>(
                                 onSelected: (v) async {
+                                  if (v.startsWith('web:')) {
+                                    final i = int.tryParse(v.substring(4)) ?? -1;
+                                    if (i >= 0 && i < h.webLinks.length) {
+                                      final ok = await openExternalUrl(
+                                          h.webLinks[i].url);
+                                      if (!ok && context.mounted) {
+                                        snack(context, '打开浏览器失败');
+                                      }
+                                    }
+                                  }
                                   if (v == 'edit') _editHost(h);
                                   if (v == 'delete') _deleteHost(h);
                                   if (v == 'favorite') {
@@ -1109,6 +1251,18 @@ class _HostListScreenState extends State<HostListScreen> {
                                   }
                                 },
                                 itemBuilder: (_) => [
+                                  for (var i = 0; i < h.webLinks.length; i++)
+                                    PopupMenuItem(
+                                        value: 'web:$i',
+                                        child: Row(children: [
+                                          const Icon(Icons.open_in_browser,
+                                              size: 18, color: kAccent),
+                                          const SizedBox(width: 8),
+                                          Flexible(
+                                              child: Text(h.webLinks[i].name,
+                                                  overflow:
+                                                      TextOverflow.ellipsis)),
+                                        ])),
                                   PopupMenuItem(
                                       value: 'favorite',
                                       child: Text(h.favorite ? '取消收藏' : '收藏')),
@@ -1165,10 +1319,16 @@ class _HostEditScreenState extends State<HostEditScreen> {
   late String _proxyType = widget.host?.proxyType ?? 'none';
   late String _keyId = widget.host?.keyId ?? '';
   List<VaultKey> _vaultKeys = [];
+  final List<TextEditingController> _webNames = [];
+  final List<TextEditingController> _webUrls = [];
 
   @override
   void initState() {
     super.initState();
+    for (final w in widget.host?.webLinks ?? <WebShortcut>[]) {
+      _webNames.add(TextEditingController(text: w.name));
+      _webUrls.add(TextEditingController(text: w.url));
+    }
     loadVaultKeys().then((k) { if (mounted) setState(() => _vaultKeys = k); });
     if (widget.host == null) {
       loadSettings().then((st) {
@@ -1187,6 +1347,7 @@ class _HostEditScreenState extends State<HostEditScreen> {
       _name, _host, _port, _user, _password, _key, _group,
       _proxyHost, _proxyPort, _proxyUser, _proxyPass,
     ]) { c.dispose(); }
+    for (final c in [..._webNames, ..._webUrls]) { c.dispose(); }
     super.dispose();
   }
 
@@ -1232,6 +1393,16 @@ class _HostEditScreenState extends State<HostEditScreen> {
                 old.host == _host.text.trim() &&
                 old.port == (int.tryParse(_port.text.trim()) ?? 22))
             ? old.hostKeyType : '',
+        webLinks: [
+          for (var i = 0; i < _webUrls.length; i++)
+            if (_webUrls[i].text.trim().isNotEmpty)
+              WebShortcut(
+                name: _webNames[i].text.trim().isEmpty
+                    ? _webUrls[i].text.trim()
+                    : _webNames[i].text.trim(),
+                url: normalizeUrl(_webUrls[i].text),
+              ),
+        ],
         hostKeyFingerprint: (old != null &&
                 old.host == _host.text.trim() &&
                 old.port == (int.tryParse(_port.text.trim()) ?? 22))
@@ -1369,6 +1540,47 @@ class _HostEditScreenState extends State<HostEditScreen> {
                 style: TextStyle(color: Colors.white54, fontSize: 12)),
           ),
         ],
+        _section('面板快捷方式（宝塔 / n8n 等网页后台）'),
+        for (var i = 0; i < _webUrls.length; i++) ...[
+          Row(children: [
+            Expanded(
+              flex: 2,
+              child: TextField(controller: _webNames[i],
+                  decoration: const InputDecoration(
+                      labelText: '名称', hintText: '如 宝塔')),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              flex: 3,
+              child: TextField(controller: _webUrls[i],
+                  keyboardType: TextInputType.url,
+                  decoration: const InputDecoration(
+                      labelText: '网址', hintText: '如 1.2.3.4:8888')),
+            ),
+            IconButton(
+              icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+              tooltip: '删除这条',
+              onPressed: () => setState(() {
+                _webNames.removeAt(i).dispose();
+                _webUrls.removeAt(i).dispose();
+              }),
+            ),
+          ]),
+          const SizedBox(height: 8),
+        ],
+        OutlinedButton.icon(
+          onPressed: () => setState(() {
+            _webNames.add(TextEditingController());
+            _webUrls.add(TextEditingController());
+          }),
+          icon: const Icon(Icons.add),
+          label: const Text('添加快捷方式'),
+        ),
+        const Padding(
+          padding: EdgeInsets.only(top: 6),
+          child: Text('保存后在主机卡片右上角菜单里点按打开；没写 http 前缀会自动补 https://',
+              style: TextStyle(color: Colors.white54, fontSize: 12)),
+        ),
         const SizedBox(height: 24),
         ElevatedButton(
           style: ElevatedButton.styleFrom(
@@ -1382,7 +1594,7 @@ class _HostEditScreenState extends State<HostEditScreen> {
   }
 }
 
-/// SSH 终端页
+/// SSH 终端页（多会话标签）
 class TerminalScreen extends StatefulWidget {
   final SSHHost host;
   const TerminalScreen({super.key, required this.host});
@@ -1391,7 +1603,114 @@ class TerminalScreen extends StatefulWidget {
 }
 
 class _TerminalScreenState extends State<TerminalScreen> {
+  final List<int> _tabs = [0];
+  int _nextId = 1;
+  int _current = 0;
+  AppSettings _settings = AppSettings();
+
+  @override
+  void initState() {
+    super.initState();
+    loadSettings().then((st) {
+      if (!mounted) return;
+      setState(() => _settings = st);
+    });
+  }
+
+  @override
+  void dispose() {
+    if (_settings.keepScreenOn) setKeepScreenOn(false);
+    super.dispose();
+  }
+
+  void _addTab() {
+    setState(() {
+      _tabs.add(_nextId++);
+      _current = _tabs.length - 1;
+    });
+  }
+
+  void _closeTab(int i) {
+    if (_tabs.length <= 1) return;
+    setState(() {
+      _tabs.removeAt(i);
+      if (_current >= _tabs.length) _current = _tabs.length - 1;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.host.name),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.add_box_outlined),
+            tooltip: '新建会话标签',
+            onPressed: _addTab,
+          ),
+          IconButton(
+            icon: const Icon(Icons.folder),
+            tooltip: 'SFTP 文件',
+            onPressed: () => Navigator.push(context,
+                MaterialPageRoute(builder: (_) => SftpScreen(host: widget.host))),
+          ),
+        ],
+      ),
+      body: Column(children: [
+        Container(
+          color: kSurface,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(children: [
+              for (var i = 0; i < _tabs.length; i++)
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: InputChip(
+                    label: Text('会话 ${i + 1}'),
+                    selected: i == _current,
+                    onPressed: () => setState(() => _current = i),
+                    onDeleted: _tabs.length > 1 ? () => _closeTab(i) : null,
+                    deleteIcon: const Icon(Icons.close, size: 16),
+                  ),
+                ),
+              ActionChip(
+                avatar: const Icon(Icons.add, size: 16),
+                label: const Text('新会话'),
+                onPressed: _addTab,
+              ),
+            ]),
+          ),
+        ),
+        Expanded(
+          child: IndexedStack(
+            index: _current,
+            children: [
+              for (final id in _tabs)
+                _TerminalSessionView(
+                    key: ValueKey('term-$id'), host: widget.host),
+            ],
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+/// 单个终端会话（独立连接，切换标签不丢内容）
+class _TerminalSessionView extends StatefulWidget {
+  final SSHHost host;
+  const _TerminalSessionView({super.key, required this.host});
+  @override
+  State<_TerminalSessionView> createState() => _TerminalSessionViewState();
+}
+
+class _TerminalSessionViewState extends State<_TerminalSessionView>
+    with WidgetsBindingObserver {
   final Terminal _terminal = Terminal(maxLines: 10000);
+  final TerminalController _termController = TerminalController();
+  final ScrollController _termScroll = ScrollController();
   SSHClient? _client;
   SSHSession? _session;
   bool _connected = false;
@@ -1406,6 +1725,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _terminal.onOutput = (data) {
       _session?.write(Uint8List.fromList(utf8.encode(data)));
     };
@@ -1424,8 +1744,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _reconnectTimer?.cancel();
-    if (_settings.keepScreenOn) setKeepScreenOn(false);
     _session?.close();
     _client?.close();
     super.dispose();
@@ -1488,6 +1808,186 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   void _send(String data) {
     _session?.write(Uint8List.fromList(utf8.encode(data)));
+  }
+
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 回前台检测连接：断了提示一键重连（保活心跳在 connectSSH 已开启）
+    if (state == AppLifecycleState.resumed &&
+        mounted && !_connected && !_connecting && !_manualDisconnect) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: const Text('连接已断开'),
+        action: SnackBarAction(
+          label: '重连',
+          onPressed: () {
+            _manualDisconnect = false;
+            _reconnectAttempts = 0;
+            _connect();
+          },
+        ),
+      ));
+    }
+  }
+
+  Future<void> _copySelection() async {
+    final sel = _termController.selection;
+    if (sel == null) {
+      snack(context, '先在终端上拖动选中文字，再点复制');
+      return;
+    }
+    final text = _terminal.buffer.getText(sel);
+    if (text.trim().isEmpty) {
+      snack(context, '选中的内容是空的');
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: text));
+    _termController.clearSelection();
+    if (mounted) snack(context, '已复制 ${text.length} 个字符');
+  }
+
+  Future<void> _paste() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text ?? '';
+    if (text.isEmpty) {
+      if (mounted) snack(context, '剪贴板是空的');
+      return;
+    }
+    _send(text);
+  }
+
+  Future<void> _searchOutput() async {
+    final ctl = TextEditingController();
+    final kw = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('搜索终端输出'),
+        content: TextField(
+          controller: ctl,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: '关键词'),
+          onSubmitted: (v) => Navigator.pop(ctx, v),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(ctx, ctl.text),
+              child: const Text('搜索')),
+        ],
+      ),
+    );
+    if (kw == null || kw.trim().isEmpty || !mounted) return;
+    final needle = kw.trim().toLowerCase();
+    final lines = _terminal.buffer.lines;
+    final matches = <({int line, String text})>[];
+    for (var i = 0; i < lines.length; i++) {
+      final t = lines[i].getText().trimRight();
+      if (t.toLowerCase().contains(needle)) {
+        matches.add((line: i, text: t.trim()));
+      }
+    }
+    if (!mounted) return;
+    if (matches.isEmpty) {
+      snack(context, '没找到「${kw.trim()}」');
+      return;
+    }
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: kSurface,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(title: Text('找到 ${matches.length} 行，点一行定位')),
+          Flexible(
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: matches.length,
+              itemBuilder: (_, i) => ListTile(
+                dense: true,
+                title: Text(matches[i].text,
+                    maxLines: 2, overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12)),
+                subtitle: Text('第 ${matches[i].line + 1} 行'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _jumpToLine(matches[i].line, kw.trim());
+                },
+              ),
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  void _jumpToLine(int line, String kw) {
+    // 高亮该行并滚动定位（按行号比例估算滚动位置）
+    try {
+      final text = _terminal.buffer.lines[line].getText();
+      final start = text.toLowerCase().indexOf(kw.toLowerCase());
+      if (start >= 0) {
+        _termController.highlight(
+          p1: _terminal.buffer.createAnchor(start, line),
+          p2: _terminal.buffer.createAnchor(start + kw.length, line),
+          color: Colors.amber.withOpacity(0.5),
+        );
+      }
+    } catch (_) {}
+    if (_termScroll.hasClients) {
+      final total = _terminal.buffer.lines.length;
+      final max = _termScroll.position.maxScrollExtent;
+      final target = total <= 1 ? max : max * line / total;
+      _termScroll.animateTo(target.clamp(0, max),
+          duration: const Duration(milliseconds: 300), curve: Curves.easeOut);
+    }
+  }
+
+  Widget _toolbar() {
+    return Container(
+      color: kSurface,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+      child: Row(children: [
+        Icon(_connected ? Icons.circle : Icons.circle_outlined,
+            color: _connected ? Colors.greenAccent : Colors.redAccent,
+            size: 12),
+        const SizedBox(width: 4),
+        Text(_connecting ? '连接中' : (_connected ? '已连接' : '已断开'),
+            style: const TextStyle(fontSize: 12)),
+        const Spacer(),
+        IconButton(
+          icon: const Icon(Icons.search, size: 20),
+          tooltip: '搜索输出',
+          onPressed: _searchOutput,
+        ),
+        IconButton(
+          icon: const Icon(Icons.copy, size: 20),
+          tooltip: '复制选中',
+          onPressed: _copySelection,
+        ),
+        IconButton(
+          icon: const Icon(Icons.paste, size: 20),
+          tooltip: '粘贴',
+          onPressed: _paste,
+        ),
+        if (_connected)
+          IconButton(
+            icon: const Icon(Icons.link_off, size: 20),
+            tooltip: '断开',
+            onPressed: _disconnect,
+          )
+        else
+          IconButton(
+            icon: const Icon(Icons.refresh, size: 20),
+            tooltip: '重连',
+            onPressed: _connecting
+                ? null
+                : () {
+                    _manualDisconnect = false;
+                    _reconnectAttempts = 0;
+                    _connect();
+                  },
+          ),
+      ]),
+    );
   }
 
   Future<void> _addSnippet() async {
@@ -1568,36 +2068,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.host.name),
-        actions: [
-          Icon(_connected ? Icons.circle : Icons.circle_outlined,
-              color: _connected ? Colors.greenAccent : Colors.redAccent, size: 14),
-          const SizedBox(width: 4),
-          Text(_connecting ? '连接中' : (_connected ? '已连接' : '已断开'),
-              style: const TextStyle(fontSize: 13)),
-          IconButton(
-            icon: const Icon(Icons.folder),
-            tooltip: 'SFTP 文件',
-            onPressed: () => Navigator.push(context,
-                MaterialPageRoute(builder: (_) => SftpScreen(host: widget.host))),
-          ),
-          if (_connected)
-            IconButton(icon: const Icon(Icons.link_off),
-                tooltip: '断开', onPressed: _disconnect)
-          else
-            IconButton(icon: const Icon(Icons.refresh),
-                tooltip: '重连',
-                onPressed: _connecting
-                    ? null
-                    : () { _manualDisconnect = false; _reconnectAttempts = 0; _connect(); }),
-        ],
-      ),
-      body: Column(children: [
+    return Column(children: [
+        _toolbar(),
         Expanded(
           child: TerminalView(
             _terminal,
+            controller: _termController,
+            scrollController: _termScroll,
             autofocus: true,
             backgroundOpacity: 1,
             theme: terminalThemeOf(_settings.theme),
@@ -1651,8 +2128,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
             ]),
           ),
         ),
-      ]),
-    );
+      ]);
   }
 }
 
@@ -1672,6 +2148,8 @@ class _SftpScreenState extends State<SftpScreen> {
   bool _loading = true;
   String? _error;
   bool _busy = false;
+  final Set<String> _selected = {}; // 多选模式选中的文件名
+  bool get _selectMode => _selected.isNotEmpty;
 
   @override
   void initState() { super.initState(); _init(); }
@@ -1813,6 +2291,230 @@ class _SftpScreenState extends State<SftpScreen> {
     }
   }
 
+
+  Future<String?> _inputText(String title, String label,
+      {String initial = '', String hint = ''}) async {
+    final ctl = TextEditingController(text: initial);
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: ctl,
+          autofocus: true,
+          decoration: InputDecoration(labelText: label, hintText: hint),
+          onSubmitted: (v) => Navigator.pop(ctx, v),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(ctx, ctl.text),
+              child: const Text('确定')),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _runCmd(String cmd, String okMsg) async {
+    if (_client == null || _busy) return;
+    setState(() => _busy = true);
+    try {
+      final r = await runRemote(_client!, cmd);
+      if (!mounted) return;
+      if (r.code == 0) {
+        snack(context, okMsg);
+        await _refresh();
+      } else {
+        final msg = (r.err.trim().isNotEmpty ? r.err : r.out).trim();
+        snack(context, '操作失败：${msg.isEmpty ? '退出码 ${r.code}' : msg}');
+      }
+    } catch (e) {
+      if (mounted) snack(context, '操作失败: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _editFile(SftpName item) async {
+    final size = item.attr.size ?? 0;
+    if (size > 512 * 1024) {
+      snack(context, '文件太大（${fmtSize(size)}），超过 512KB 不能在线编辑，请下载后改');
+      return;
+    }
+    if (_sftp == null) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => TextEditScreen(
+          sftp: _sftp!,
+          path: _join(_path, item.filename),
+          name: item.filename,
+        ),
+      ),
+    );
+    _refresh();
+  }
+
+  Future<void> _rename(SftpName item) async {
+    final name = await _inputText('重命名', '新名称', initial: item.filename);
+    if (name == null || name.trim().isEmpty || name.trim() == item.filename) {
+      return;
+    }
+    try {
+      await _sftp!.rename(
+          _join(_path, item.filename), _join(_path, name.trim()));
+      if (mounted) snack(context, '已重命名为 ${name.trim()}');
+      await _refresh();
+    } catch (e) {
+      if (mounted) snack(context, '重命名失败: $e');
+    }
+  }
+
+  Future<void> _mkdir() async {
+    final name = await _inputText('新建文件夹', '文件夹名称');
+    if (name == null || name.trim().isEmpty) return;
+    try {
+      await _sftp!.mkdir(_join(_path, name.trim()));
+      if (mounted) snack(context, '已创建文件夹 ${name.trim()}');
+      await _refresh();
+    } catch (e) {
+      if (mounted) snack(context, '创建失败: $e');
+    }
+  }
+
+  Future<void> _chmod(SftpName item) async {
+    final ctl = TextEditingController();
+    final mode = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text('改权限 · ${item.filename}'),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            TextField(
+              controller: ctl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                  labelText: '权限数字', hintText: '如 755'),
+            ),
+            const SizedBox(height: 10),
+            Wrap(spacing: 8, children: [
+              for (final m in ['644', '755', '777', '600', '700'])
+                ActionChip(
+                  label: Text(m),
+                  onPressed: () => setDlg(() => ctl.text = m),
+                ),
+            ]),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx),
+                child: const Text('取消')),
+            TextButton(onPressed: () => Navigator.pop(ctx, ctl.text),
+                child: const Text('确定')),
+          ],
+        ),
+      ),
+    );
+    final m = (mode ?? '').trim();
+    if (m.isEmpty) return;
+    if (!RegExp(r'^[0-7]{3,4}$').hasMatch(m)) {
+      if (mounted) snack(context, '权限需为 3-4 位八进制数字，如 755');
+      return;
+    }
+    await _runCmd(
+        'chmod $m ${shellQuote(_join(_path, item.filename))}',
+        '已把 ${item.filename} 权限改为 $m');
+  }
+
+  Future<void> _compress(List<String> names) async {
+    if (names.isEmpty) return;
+    final base = names.length == 1
+        ? names.first.replaceAll(RegExp(r'\.[^.]+$'), '')
+        : 'archive';
+    var format = 'tar.gz';
+    final ctl = TextEditingController(text: base);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text('打包压缩（${names.length} 项）'),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            TextField(controller: ctl,
+                decoration: const InputDecoration(labelText: '压缩包名称')),
+            const SizedBox(height: 10),
+            Wrap(spacing: 8, children: [
+              for (final f in ['tar.gz', 'zip'])
+                ChoiceChip(
+                  label: Text(f),
+                  selected: format == f,
+                  onSelected: (_) => setDlg(() => format = f),
+                ),
+            ]),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消')),
+            TextButton(onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('打包')),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || ctl.text.trim().isEmpty) return;
+    final archive = '${ctl.text.trim()}.$format';
+    final quoted = names.map(shellQuote).join(' ');
+    final cmd = format == 'zip'
+        ? 'cd ${shellQuote(_path)} && (command -v zip >/dev/null || { echo "服务器没装 zip，请改用 tar.gz 打包"; exit 1; }) && zip -r ${shellQuote(archive)} $quoted'
+        : 'cd ${shellQuote(_path)} && tar -czf ${shellQuote(archive)} $quoted';
+    setState(() => _selected.clear());
+    await _runCmd(cmd, '已打包为 $archive');
+  }
+
+  Future<void> _extract(SftpName item) async {
+    final name = item.filename;
+    final lower = name.toLowerCase();
+    final String cmd;
+    if (lower.endsWith('.zip')) {
+      cmd = 'cd ${shellQuote(_path)} && (command -v unzip >/dev/null || { echo "服务器没装 unzip，无法解压 zip"; exit 1; }) && unzip -o ${shellQuote(name)}';
+    } else if (lower.endsWith('.tar.gz') || lower.endsWith('.tgz')) {
+      cmd = 'cd ${shellQuote(_path)} && tar -xzf ${shellQuote(name)}';
+    } else if (lower.endsWith('.tar')) {
+      cmd = 'cd ${shellQuote(_path)} && tar -xf ${shellQuote(name)}';
+    } else if (lower.endsWith('.gz')) {
+      cmd = 'cd ${shellQuote(_path)} && gzip -dk ${shellQuote(name)}';
+    } else if (lower.endsWith('.bz2')) {
+      cmd = 'cd ${shellQuote(_path)} && tar -xjf ${shellQuote(name)}';
+    } else if (lower.endsWith('.xz')) {
+      cmd = 'cd ${shellQuote(_path)} && tar -xJf ${shellQuote(name)}';
+    } else {
+      snack(context, '不支持的压缩格式');
+      return;
+    }
+    await _runCmd(cmd, '已解压 $name 到当前目录');
+  }
+
+  Future<void> _deleteSelected() async {
+    if (_selected.isEmpty) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('批量删除'),
+        content: Text('确定删除选中的 ${_selected.length} 项？此操作不可恢复。'
+            '文件夹会连同里面内容一起删。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(context, true),
+              child: const Text('删除',
+                  style: TextStyle(color: Colors.redAccent))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final quoted = _selected.map(shellQuote).join(' ');
+    setState(() => _selected.clear());
+    await _runCmd('cd ${shellQuote(_path)} && rm -rf $quoted', '已删除选中项');
+  }
+
   void _fileActions(SftpName item) {
     showModalBottomSheet(
       context: context,
@@ -1822,12 +2524,47 @@ class _SftpScreenState extends State<SftpScreen> {
           ListTile(title: Text(item.filename),
               subtitle: Text(item.attr.isDirectory
                   ? '目录' : fmtSize(item.attr.size))),
+          if (!item.attr.isDirectory && isTextFileName(item.filename))
+            ListTile(
+              leading: const Icon(Icons.edit_note, color: kAccent),
+              title: const Text('在线编辑'),
+              onTap: () { Navigator.pop(context); _editFile(item); },
+            ),
           if (!item.attr.isDirectory)
             ListTile(
               leading: const Icon(Icons.download, color: kAccent),
               title: const Text('下载到手机'),
               onTap: () { Navigator.pop(context); _download(item); },
             ),
+          if (!item.attr.isDirectory && isArchiveName(item.filename))
+            ListTile(
+              leading: const Icon(Icons.unarchive, color: kAccent),
+              title: const Text('解压到当前目录'),
+              onTap: () { Navigator.pop(context); _extract(item); },
+            ),
+          ListTile(
+            leading: const Icon(Icons.archive, color: kAccent),
+            title: const Text('打包压缩'),
+            onTap: () { Navigator.pop(context); _compress([item.filename]); },
+          ),
+          ListTile(
+            leading: const Icon(Icons.drive_file_rename_outline, color: kAccent),
+            title: const Text('重命名'),
+            onTap: () { Navigator.pop(context); _rename(item); },
+          ),
+          ListTile(
+            leading: const Icon(Icons.lock_outline, color: kAccent),
+            title: const Text('改权限 (chmod)'),
+            onTap: () { Navigator.pop(context); _chmod(item); },
+          ),
+          ListTile(
+            leading: const Icon(Icons.checklist, color: kAccent),
+            title: const Text('多选'),
+            onTap: () {
+              Navigator.pop(context);
+              setState(() => _selected.add(item.filename));
+            },
+          ),
           ListTile(
             leading: const Icon(Icons.delete, color: Colors.redAccent),
             title: const Text('删除'),
@@ -1842,11 +2579,38 @@ class _SftpScreenState extends State<SftpScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text('SFTP · ${widget.host.name}'),
-        actions: [
-          IconButton(icon: const Icon(Icons.refresh),
-              tooltip: '刷新', onPressed: _sftp == null ? _init : _refresh),
-        ],
+        title: Text(_selectMode
+            ? '已选 ${_selected.length} 项'
+            : 'SFTP · ${widget.host.name}'),
+        actions: _selectMode
+            ? [
+                IconButton(
+                  icon: const Icon(Icons.archive),
+                  tooltip: '打包压缩',
+                  onPressed: _busy
+                      ? null
+                      : () => _compress(_selected.toList()),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.delete),
+                  tooltip: '批量删除',
+                  onPressed: _busy ? null : _deleteSelected,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close),
+                  tooltip: '退出多选',
+                  onPressed: () => setState(() => _selected.clear()),
+                ),
+              ]
+            : [
+                IconButton(
+                  icon: const Icon(Icons.create_new_folder),
+                  tooltip: '新建文件夹',
+                  onPressed: _sftp == null ? null : _mkdir,
+                ),
+                IconButton(icon: const Icon(Icons.refresh),
+                    tooltip: '刷新', onPressed: _sftp == null ? _init : _refresh),
+              ],
       ),
       floatingActionButton: FloatingActionButton(
         onPressed: _busy ? null : _upload,
@@ -1887,21 +2651,51 @@ class _SftpScreenState extends State<SftpScreen> {
                           itemBuilder: (_, i) {
                             final item = _items[i];
                             final isDir = item.attr.isDirectory;
+                            final selected =
+                                _selected.contains(item.filename);
                             return ListTile(
-                              leading: Icon(
-                                isDir ? Icons.folder : Icons.insert_drive_file,
-                                color: isDir ? kAccent : Colors.white54,
-                              ),
+                              selected: selected,
+                              selectedTileColor: kAccent.withOpacity(0.15),
+                              leading: _selectMode
+                                  ? Icon(
+                                      selected
+                                          ? Icons.check_circle
+                                          : Icons.radio_button_unchecked,
+                                      color: selected
+                                          ? kAccent
+                                          : Colors.white54)
+                                  : Icon(
+                                      isDir
+                                          ? Icons.folder
+                                          : Icons.insert_drive_file,
+                                      color: isDir ? kAccent : Colors.white54,
+                                    ),
                               title: Text(item.filename),
                               subtitle: isDir ? null : Text(fmtSize(item.attr.size)),
-                              trailing: isDir
-                                  ? const Icon(Icons.chevron_right)
-                                  : IconButton(
-                                      icon: const Icon(Icons.download),
-                                      onPressed: () => _download(item)),
-                              onTap: () =>
-                                  isDir ? _enter(item) : _fileActions(item),
-                              onLongPress: () => _fileActions(item),
+                              trailing: _selectMode
+                                  ? null
+                                  : isDir
+                                      ? const Icon(Icons.chevron_right)
+                                      : IconButton(
+                                          icon: const Icon(Icons.download),
+                                          onPressed: () => _download(item)),
+                              onTap: () {
+                                if (_selectMode) {
+                                  setState(() {
+                                    if (selected) {
+                                      _selected.remove(item.filename);
+                                    } else {
+                                      _selected.add(item.filename);
+                                    }
+                                  });
+                                } else if (isDir) {
+                                  _enter(item);
+                                } else {
+                                  _fileActions(item);
+                                }
+                              },
+                              onLongPress: () => setState(
+                                  () => _selected.add(item.filename)),
                             );
                           },
                         ),
@@ -2808,6 +3602,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
             saveSetting('auto_reconnect', v);
           },
         ),
+        ListTile(
+          leading: const Icon(Icons.battery_saver, color: kAccent),
+          title: const Text('后台保活'),
+          subtitle: const Text('终端已开启心跳保活；点这里去系统设置把本 App 电池设为「不限制」，切后台更不容易断'),
+          isThreeLine: true,
+          trailing: const Icon(Icons.chevron_right),
+          onTap: openBatterySettings,
+        ),
         _section('新主机默认值'),
         ListTile(
           leading: const Icon(Icons.person, color: kAccent),
@@ -3017,6 +3819,401 @@ class _SnippetManageScreenState extends State<SnippetManageScreen> {
                 );
               },
             ),
+    );
+  }
+}
+
+/// Docker 管理页
+class DockerScreen extends StatefulWidget {
+  final SSHHost host;
+  const DockerScreen({super.key, required this.host});
+  @override
+  State<DockerScreen> createState() => _DockerScreenState();
+}
+
+class _DockerScreenState extends State<DockerScreen> {
+  SSHClient? _client;
+  List<DockerContainer> _containers = [];
+  Map<String, ({String cpu, String mem, String memPct})> _stats = {};
+  bool _loading = true;
+  String? _error;
+  String? _acting; // 正在操作的容器名
+
+  @override
+  void initState() { super.initState(); _connect(); }
+
+  @override
+  void dispose() { _client?.close(); super.dispose(); }
+
+  Future<void> _connect() async {
+    setState(() { _loading = true; _error = null; });
+    try {
+      _client?.close();
+      _client = await connectSSH(widget.host, context: context);
+      await _refresh();
+    } catch (e) {
+      if (mounted) setState(() { _loading = false; _error = '连接失败: $e'; });
+    }
+  }
+
+  String _dockerError(String err) {
+    final e = err.toLowerCase();
+    if (e.contains('command not found') || e.contains('not found')) {
+      return '这台服务器没装 Docker（找不到 docker 命令）';
+    }
+    if (e.contains('cannot connect to the docker daemon') ||
+        e.contains('is the docker daemon running')) {
+      return 'Docker 服务没启动，请先在服务器上启动 Docker（systemctl start docker）';
+    }
+    if (e.contains('permission denied')) {
+      return '当前用户没权限操作 Docker，请用 root 登录，或把用户加入 docker 组';
+    }
+    return 'Docker 操作失败：${err.trim()}';
+  }
+
+  Future<void> _refresh() async {
+    if (_client == null) return;
+    setState(() => _loading = true);
+    try {
+      final r = await runRemote(_client!,
+          "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.Status}}|{{.Ports}}|{{.RunningFor}}'");
+      if (!mounted) return;
+      if (r.code != 0) {
+        setState(() {
+          _loading = false;
+          _error = _dockerError(r.err.isNotEmpty ? r.err : r.out);
+        });
+        return;
+      }
+      final list = parseDockerPs(r.out);
+      // 资源占用（失败不影响列表）
+      var stats = <String, ({String cpu, String mem, String memPct})>{};
+      try {
+        final sr = await runRemote(_client!,
+            "docker stats --no-stream --format '{{.Name}}|{{.CPUPerc}}|{{.MemUsage}}|{{.MemPerc}}'",
+            timeout: const Duration(seconds: 15));
+        if (sr.code == 0) stats = parseDockerStats(sr.out);
+      } catch (_) {}
+      if (mounted) {
+        setState(() {
+          _containers = list;
+          _stats = stats;
+          _loading = false;
+          _error = null;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() { _loading = false; _error = '获取容器列表失败: $e'; });
+    }
+  }
+
+  Future<void> _action(DockerContainer c, String action, String label) async {
+    if (_client == null || _acting != null) return;
+    setState(() => _acting = c.name);
+    try {
+      final r = await runRemote(
+          _client!, 'docker $action ${shellQuote(c.name)}',
+          timeout: const Duration(seconds: 60));
+      if (!mounted) return;
+      if (r.code == 0) {
+        snack(context, '容器 ${c.name} 已$label');
+      } else {
+        snack(context, _dockerError(r.err.isNotEmpty ? r.err : r.out));
+      }
+      await _refresh();
+    } catch (e) {
+      if (mounted) snack(context, '操作失败: $e');
+    } finally {
+      if (mounted) setState(() => _acting = null);
+    }
+  }
+
+  void _containerActions(DockerContainer c) {
+    final st = _stats[c.name];
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: kSurface,
+      builder: (_) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            title: Text(c.name),
+            subtitle: Text('${c.image}\n${c.status}'
+                '${c.ports.isEmpty ? '' : '\n端口: ${c.ports}'}'
+                '${st == null ? '' : '\nCPU ${st.cpu} · 内存 ${st.mem} (${st.memPct})'}'),
+            isThreeLine: true,
+          ),
+          if (!c.running)
+            ListTile(
+              leading: const Icon(Icons.play_arrow, color: Colors.greenAccent),
+              title: const Text('启动'),
+              onTap: () { Navigator.pop(context); _action(c, 'start', '启动'); },
+            ),
+          if (c.running)
+            ListTile(
+              leading: const Icon(Icons.stop, color: Colors.redAccent),
+              title: const Text('停止'),
+              onTap: () { Navigator.pop(context); _action(c, 'stop', '停止'); },
+            ),
+          ListTile(
+            leading: const Icon(Icons.restart_alt, color: kAccent),
+            title: const Text('重启'),
+            onTap: () { Navigator.pop(context); _action(c, 'restart', '重启'); },
+          ),
+          ListTile(
+            leading: const Icon(Icons.article, color: kAccent),
+            title: const Text('查看日志'),
+            onTap: () {
+              Navigator.pop(context);
+              if (_client != null) {
+                Navigator.push(context, MaterialPageRoute(
+                    builder: (_) =>
+                        DockerLogsScreen(client: _client!, container: c)));
+              }
+            },
+          ),
+        ]),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('Docker · ${widget.host.name}'),
+        actions: [
+          IconButton(icon: const Icon(Icons.refresh),
+              tooltip: '刷新', onPressed: _client == null ? _connect : _refresh),
+        ],
+      ),
+      body: _loading && _containers.isEmpty
+          ? const Center(child: CircularProgressIndicator())
+          : _error != null
+              ? Center(child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    const Icon(Icons.view_in_ar, size: 48, color: Colors.white38),
+                    const SizedBox(height: 12),
+                    Text(_error!, textAlign: TextAlign.center),
+                    const SizedBox(height: 16),
+                    ElevatedButton(onPressed: _connect, child: const Text('重试')),
+                  ])))
+              : _containers.isEmpty
+                  ? const Center(child: Text('这台服务器上没有容器',
+                      style: TextStyle(color: Colors.white54)))
+                  : RefreshIndicator(
+                      onRefresh: _refresh,
+                      child: ListView.builder(
+                        itemCount: _containers.length,
+                        itemBuilder: (_, i) {
+                          final c = _containers[i];
+                          final st = _stats[c.name];
+                          final sub = [
+                            c.image,
+                            c.status,
+                            if (c.ports.isNotEmpty) c.ports,
+                            if (st != null) 'CPU ${st.cpu} · 内存 ${st.memPct}',
+                          ].join('\n');
+                          return Card(
+                            color: kSurface,
+                            margin: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 5),
+                            child: ListTile(
+                              leading: Icon(Icons.circle,
+                                  size: 14,
+                                  color: c.running
+                                      ? Colors.greenAccent
+                                      : Colors.grey),
+                              title: Text(c.name,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.bold)),
+                              subtitle: Text(sub),
+                              isThreeLine: true,
+                              trailing: _acting == c.name
+                                  ? const SizedBox(
+                                      width: 20, height: 20,
+                                      child: CircularProgressIndicator(
+                                          strokeWidth: 2))
+                                  : const Icon(Icons.chevron_right),
+                              onTap: () => _containerActions(c),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+    );
+  }
+}
+
+/// Docker 容器日志页
+class DockerLogsScreen extends StatefulWidget {
+  final SSHClient client;
+  final DockerContainer container;
+  const DockerLogsScreen(
+      {super.key, required this.client, required this.container});
+  @override
+  State<DockerLogsScreen> createState() => _DockerLogsScreenState();
+}
+
+class _DockerLogsScreenState extends State<DockerLogsScreen> {
+  String _logs = '';
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() { super.initState(); _fetch(); }
+
+  Future<void> _fetch() async {
+    setState(() { _loading = true; _error = null; });
+    try {
+      final r = await runRemote(widget.client,
+          'docker logs --tail 200 ${shellQuote(widget.container.name)} 2>&1');
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        if (r.code == 0) {
+          _logs = r.out.isEmpty ? '（暂无日志）' : r.out;
+        } else {
+          _error = '获取日志失败：${(r.err.isNotEmpty ? r.err : r.out).trim()}';
+        }
+      });
+    } catch (e) {
+      if (mounted) setState(() { _loading = false; _error = '获取日志失败: $e'; });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('日志 · ${widget.container.name}'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.copy),
+            tooltip: '复制日志',
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: _logs));
+              if (mounted) snack(context, '日志已复制');
+            },
+          ),
+          IconButton(icon: const Icon(Icons.refresh),
+              tooltip: '刷新', onPressed: _fetch),
+        ],
+      ),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _error != null
+              ? Center(child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text(_error!, textAlign: TextAlign.center)))
+              : SingleChildScrollView(
+                  padding: const EdgeInsets.all(12),
+                  child: SelectableText(_logs,
+                      style: const TextStyle(
+                          fontFamily: 'monospace', fontSize: 12)),
+                ),
+    );
+  }
+}
+
+/// SFTP 在线编辑文本文件
+class TextEditScreen extends StatefulWidget {
+  final SftpClient sftp;
+  final String path;
+  final String name;
+  const TextEditScreen(
+      {super.key, required this.sftp, required this.path, required this.name});
+  @override
+  State<TextEditScreen> createState() => _TextEditScreenState();
+}
+
+class _TextEditScreenState extends State<TextEditScreen> {
+  final _ctl = TextEditingController();
+  bool _loading = true;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void initState() { super.initState(); _load(); }
+
+  @override
+  void dispose() { _ctl.dispose(); super.dispose(); }
+
+  Future<void> _load() async {
+    try {
+      final remote =
+          await widget.sftp.open(widget.path, mode: SftpFileOpenMode.read);
+      final bytes = <int>[];
+      await for (final chunk in remote.read()) { bytes.addAll(chunk); }
+      await remote.close();
+      if (mounted) {
+        setState(() {
+          _ctl.text = utf8.decode(bytes, allowMalformed: true);
+          _loading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() { _loading = false; _error = '读取失败: $e'; });
+    }
+  }
+
+  Future<void> _save() async {
+    setState(() => _saving = true);
+    try {
+      final remote = await widget.sftp.open(widget.path,
+          mode: SftpFileOpenMode.write |
+              SftpFileOpenMode.create |
+              SftpFileOpenMode.truncate);
+      await remote.writeBytes(utf8.encode(_ctl.text));
+      await remote.close();
+      if (mounted) {
+        snack(context, '已保存 ${widget.name}');
+        Navigator.pop(context);
+      }
+    } catch (e) {
+      if (mounted) snack(context, '保存失败: $e');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('编辑 · ${widget.name}'),
+        actions: [
+          IconButton(
+            icon: _saving
+                ? const SizedBox(width: 20, height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.save),
+            tooltip: '保存',
+            onPressed: (_loading || _saving || _error != null) ? null : _save,
+          ),
+        ],
+      ),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _error != null
+              ? Center(child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text(_error!, textAlign: TextAlign.center)))
+              : Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: TextField(
+                    controller: _ctl,
+                    maxLines: null,
+                    expands: true,
+                    textAlignVertical: TextAlignVertical.top,
+                    style: const TextStyle(
+                        fontFamily: 'monospace', fontSize: 13),
+                    decoration: InputDecoration(
+                      hintText: widget.path,
+                      alignLabelWithHint: true,
+                    ),
+                  ),
+                ),
     );
   }
 }

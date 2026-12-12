@@ -69,6 +69,40 @@ class MainActivity : FlutterFragmentActivity() {
                             result.error("INSTALL_ERROR", e.message, null)
                         }
                     }
+                    "openUrl" -> {
+                        val url = call.argument<String>("url")
+                        if (url.isNullOrEmpty()) {
+                            result.error("NO_URL", "url is empty", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                            startActivity(intent)
+                            result.success("ok")
+                        } catch (e: Exception) {
+                            result.error("OPEN_URL_ERROR", e.message, null)
+                        }
+                    }
+                    "openBatterySettings" -> {
+                        try {
+                            // 跳电池优化列表，引导用户把本 App 设为不限制
+                            startActivity(
+                                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                            )
+                        } catch (e: Exception) {
+                            try {
+                                val intent = Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:$packageName")
+                                )
+                                startActivity(intent)
+                            } catch (e2: Exception) {
+                                result.error("BATTERY_ERROR", e2.message, null)
+                                return@setMethodCallHandler
+                            }
+                        }
+                        result.success("ok")
+                    }
                     "setKeepScreenOn" -> {
                         val on = call.argument<Boolean>("on") ?: false
                         runOnUiThread {
