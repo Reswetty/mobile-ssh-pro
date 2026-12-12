@@ -13,19 +13,175 @@ import 'package:pinenacl/ed25519.dart' as ed25519;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xterm/xterm.dart';
 
-const kBg = Color(0xFF0D1117);
-const kSurface = Color(0xFF161B22);
-const kAccent = Color(0xFF58A6FF);
-const kGreen = Color(0xFF238636);
+/// 应用主题（整 App 界面配色，与终端配色独立）
+class AppThemeDef {
+  final String id;
+  final String name;
+  final bool isLight;
+  final Color bg; // 页面背景
+  final Color surface; // 卡片/表面
+  final Color appBar; // 顶栏
+  final Color accent; // 主色/强调色
+  final Color secondary; // 次色（按钮等）
+  final Color text; // 主文字
+  final Color subText; // 次文字
+  final Color border; // 边框
+  const AppThemeDef(this.id, this.name, this.isLight, this.bg, this.surface,
+      this.appBar, this.accent, this.secondary, this.text, this.subText,
+      this.border);
+  Brightness get brightness => isLight ? Brightness.light : Brightness.dark;
+}
 
-void main() {
+const List<AppThemeDef> kAppThemes = [
+  AppThemeDef('deep_blue', '深邃蓝', false, Color(0xFF0D1117),
+      Color(0xFF161B22), Color(0xFF161B22), Color(0xFF58A6FF),
+      Color(0xFF238636), Color(0xFFE6EDF3), Color(0xFF8B949E),
+      Color(0xFF30363D)),
+  AppThemeDef('amoled', '纯黑', false, Color(0xFF000000), Color(0xFF0A0A0A),
+      Color(0xFF000000), Color(0xFF58A6FF), Color(0xFF2EA043),
+      Color(0xFFF0F0F0), Color(0xFF9E9E9E), Color(0xFF262626)),
+  AppThemeDef('light_white', '浅色白', true, Color(0xFFF6F8FA),
+      Color(0xFFFFFFFF), Color(0xFFFFFFFF), Color(0xFF0969DA),
+      Color(0xFF1A7F37), Color(0xFF1F2328), Color(0xFF656D76),
+      Color(0xFFD0D7DE)),
+  AppThemeDef('eye_green', '护眼绿', true, Color(0xFFEAF3E6),
+      Color(0xFFF7FBF3), Color(0xFFE2EFD9), Color(0xFF2E7D32),
+      Color(0xFF2E7D32), Color(0xFF243020), Color(0xFF5A6B57),
+      Color(0xFFC4D8BC)),
+  AppThemeDef('dream_purple', '梦幻紫', false, Color(0xFF17102B),
+      Color(0xFF241A3F), Color(0xFF1E1535), Color(0xFFB388FF),
+      Color(0xFF7C4DFF), Color(0xFFEDE7F6), Color(0xFFB39DDB),
+      Color(0xFF3A2C5E)),
+  AppThemeDef('warm_orange', '暖阳橙', false, Color(0xFF1F1710),
+      Color(0xFF2D2016), Color(0xFF261B11), Color(0xFFFF9800),
+      Color(0xFFE65100), Color(0xFFFFF3E0), Color(0xFFC9A689),
+      Color(0xFF4A3421)),
+  AppThemeDef('teal', '青碧', false, Color(0xFF062A2E), Color(0xFF0B3B40),
+      Color(0xFF083338), Color(0xFF2DD4BF), Color(0xFF0D9488),
+      Color(0xFFE0F2F1), Color(0xFF8FC1BC), Color(0xFF155E63)),
+];
+
+/// 当前应用主题 id，切换时通知 MaterialApp 重建
+final ValueNotifier<String> appThemeId = ValueNotifier<String>('deep_blue');
+
+AppThemeDef appThemeById(String id) {
+  for (final t in kAppThemes) {
+    if (t.id == id) return t;
+  }
+  return kAppThemes.first;
+}
+
+AppThemeDef get curTheme => appThemeById(appThemeId.value);
+Color get kBg => curTheme.bg;
+Color get kSurface => curTheme.surface;
+Color get kAccent => curTheme.accent;
+Color get kGreen => curTheme.secondary;
+Color get kText => curTheme.text;
+Color get kSubText => curTheme.subText;
+Color get kBorder => curTheme.border;
+
+SystemUiOverlayStyle overlayStyleFor(AppThemeDef t) => SystemUiOverlayStyle(
+      statusBarColor: t.appBar,
+      statusBarIconBrightness:
+          t.isLight ? Brightness.dark : Brightness.light,
+      systemNavigationBarColor: t.bg,
+      systemNavigationBarIconBrightness:
+          t.isLight ? Brightness.dark : Brightness.light,
+    );
+
+Future<void> setAppTheme(String id) async {
+  appThemeId.value = appThemeById(id).id;
+  SystemChrome.setSystemUIOverlayStyle(overlayStyleFor(curTheme));
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.setString('app_theme', appThemeId.value);
+}
+
+ThemeData buildAppTheme(AppThemeDef t) {
+  final base = t.isLight ? ThemeData.light() : ThemeData.dark();
+  return base.copyWith(
+    brightness: t.brightness,
+    scaffoldBackgroundColor: t.bg,
+    canvasColor: t.surface,
+    cardColor: t.surface,
+    dividerColor: t.border,
+    appBarTheme: AppBarTheme(
+      backgroundColor: t.appBar,
+      foregroundColor: t.text,
+      elevation: 0,
+      iconTheme: IconThemeData(color: t.text),
+      titleTextStyle: TextStyle(
+          color: t.text, fontSize: 20, fontWeight: FontWeight.w500),
+      systemOverlayStyle: overlayStyleFor(t),
+    ),
+    colorScheme: ColorScheme(
+      brightness: t.brightness,
+      primary: t.accent,
+      onPrimary: Colors.white,
+      secondary: t.secondary,
+      onSecondary: Colors.white,
+      error: Colors.redAccent,
+      onError: Colors.white,
+      surface: t.surface,
+      onSurface: t.text,
+    ),
+    textTheme: base.textTheme.apply(bodyColor: t.text, displayColor: t.text),
+    iconTheme: IconThemeData(color: t.text),
+    listTileTheme: ListTileThemeData(
+      textColor: t.text,
+      iconColor: t.subText,
+      subtitleTextStyle: TextStyle(color: t.subText, fontSize: 14),
+    ),
+    floatingActionButtonTheme: FloatingActionButtonThemeData(
+        backgroundColor: t.secondary, foregroundColor: Colors.white),
+    inputDecorationTheme: InputDecorationTheme(
+      border: const OutlineInputBorder(),
+      filled: true,
+      fillColor: t.surface,
+      hintStyle: TextStyle(color: t.subText),
+      labelStyle: TextStyle(color: t.subText),
+    ),
+    dialogTheme: DialogTheme(
+      backgroundColor: t.surface,
+      titleTextStyle: TextStyle(
+          color: t.text, fontSize: 20, fontWeight: FontWeight.w500),
+      contentTextStyle: TextStyle(color: t.text, fontSize: 14),
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+        color: t.surface, textStyle: TextStyle(color: t.text)),
+    bottomSheetTheme:
+        BottomSheetThemeData(backgroundColor: t.surface),
+    chipTheme: base.chipTheme.copyWith(
+      backgroundColor: t.surface,
+      selectedColor: t.accent.withOpacity(0.25),
+      labelStyle: TextStyle(color: t.text),
+      side: BorderSide(color: t.border),
+    ),
+    switchTheme: SwitchThemeData(
+      thumbColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected) ? t.accent : null),
+      trackColor: WidgetStateProperty.resolveWith((s) =>
+          s.contains(WidgetState.selected) ? t.accent.withOpacity(0.5) : null),
+    ),
+    sliderTheme: SliderThemeData(
+      activeTrackColor: t.accent,
+      thumbColor: t.accent,
+      inactiveTrackColor: t.border,
+    ),
+    progressIndicatorTheme: ProgressIndicatorThemeData(color: t.accent),
+    snackBarTheme: SnackBarThemeData(
+      backgroundColor: t.surface,
+      contentTextStyle: TextStyle(color: t.text),
+    ),
+  );
+}
+
+void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
-    statusBarColor: Colors.black,
-    statusBarIconBrightness: Brightness.light,
-    systemNavigationBarColor: Colors.black,
-    systemNavigationBarIconBrightness: Brightness.light,
-  ));
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    appThemeId.value = appThemeById(prefs.getString('app_theme') ?? '').id;
+  } catch (_) {}
+  SystemChrome.setSystemUIOverlayStyle(overlayStyleFor(curTheme));
   runApp(const MobileSSHApp());
 }
 
@@ -33,22 +189,14 @@ class MobileSSHApp extends StatelessWidget {
   const MobileSSHApp({super.key});
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Mobile SSH Pro',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData.dark().copyWith(
-        scaffoldBackgroundColor: kBg,
-        appBarTheme: const AppBarTheme(backgroundColor: kSurface, elevation: 0),
-        colorScheme: const ColorScheme.dark(primary: kAccent, secondary: kGreen),
-        floatingActionButtonTheme:
-            const FloatingActionButtonThemeData(backgroundColor: kGreen),
-        inputDecorationTheme: const InputDecorationTheme(
-          border: OutlineInputBorder(),
-          filled: true,
-          fillColor: kSurface,
-        ),
+    return ValueListenableBuilder<String>(
+      valueListenable: appThemeId,
+      builder: (context, id, _) => MaterialApp(
+        title: 'Mobile SSH Pro',
+        debugShowCheckedModeBanner: false,
+        theme: buildAppTheme(appThemeById(id)),
+        home: const BiometricGateScreen(),
       ),
-      home: const BiometricGateScreen(),
     );
   }
 }
@@ -118,7 +266,7 @@ class _BiometricGateScreenState extends State<BiometricGateScreen> {
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            const Icon(Icons.fingerprint, size: 72, color: kAccent),
+            Icon(Icons.fingerprint, size: 72, color: kAccent),
             const SizedBox(height: 20),
             Text(_statusText, textAlign: TextAlign.center,
                 style: const TextStyle(fontSize: 16)),
@@ -887,8 +1035,8 @@ Future<Directory> downloadDir() async {
 
 /// 应用内更新：检查 weshoes.cn 上的 version.json，下载 APK 后调系统安装
 const kUpdateCheckUrl = 'https://weshoes.cn/app/mobile-ssh/version.json';
-const kFallbackVersionCode = 6;
-const kFallbackVersionName = '1.4.1';
+const kFallbackVersionCode = 7;
+const kFallbackVersionName = '1.4.2';
 const _installerChannel = MethodChannel('mobile_ssh/installer');
 
 Future<({int code, String name})> currentAppVersion() async {
@@ -1201,13 +1349,13 @@ class _HostListScreenState extends State<HostListScreen> {
         ),
         Expanded(
           child: _hosts.isEmpty
-              ? const Center(
+              ? Center(
                   child: Text('还没有主机\n点右下角 + 添加服务器',
                       textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.white54, fontSize: 16)))
+                      style: TextStyle(color: kSubText, fontSize: 16)))
               : visible.isEmpty
-                  ? const Center(child: Text('没有符合条件的主机',
-                      style: TextStyle(color: Colors.white54)))
+                  ? Center(child: Text('没有符合条件的主机',
+                      style: TextStyle(color: kSubText)))
                   : ListView.builder(
                       itemCount: visible.length,
                       itemBuilder: (_, i) {
@@ -1223,7 +1371,7 @@ class _HostListScreenState extends State<HostListScreen> {
                           color: kSurface,
                           margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                           child: ListTile(
-                            leading: const Icon(Icons.dns, color: kAccent, size: 32),
+                            leading: Icon(Icons.dns, color: kAccent, size: 32),
                             title: Row(children: [
                               Flexible(child: Text(h.name,
                                   overflow: TextOverflow.ellipsis,
@@ -1255,7 +1403,7 @@ class _HostListScreenState extends State<HostListScreen> {
                                         builder: (_) => MonitorScreen(host: h))),
                               ),
                               IconButton(
-                                icon: const Icon(Icons.terminal, color: kGreen),
+                                icon: Icon(Icons.terminal, color: kGreen),
                                 tooltip: 'SSH 终端',
                                 onPressed: () async {
                                   await Navigator.push(context,
@@ -1265,7 +1413,7 @@ class _HostListScreenState extends State<HostListScreen> {
                                 },
                               ),
                               IconButton(
-                                icon: const Icon(Icons.folder, color: kAccent),
+                                icon: Icon(Icons.folder, color: kAccent),
                                 tooltip: 'SFTP 文件',
                                 onPressed: () => Navigator.push(context,
                                     MaterialPageRoute(
@@ -1295,7 +1443,7 @@ class _HostListScreenState extends State<HostListScreen> {
                                     PopupMenuItem(
                                         value: 'web:$i',
                                         child: Row(children: [
-                                          const Icon(Icons.open_in_browser,
+                                          Icon(Icons.open_in_browser,
                                               size: 18, color: kAccent),
                                           const SizedBox(width: 8),
                                           Flexible(
@@ -1454,7 +1602,7 @@ class _HostEditScreenState extends State<HostEditScreen> {
   Widget _section(String t) => Padding(
         padding: const EdgeInsets.fromLTRB(0, 20, 0, 8),
         child: Text(t,
-            style: const TextStyle(
+            style: TextStyle(
                 color: kAccent, fontSize: 13, fontWeight: FontWeight.bold)),
       );
 
@@ -1526,10 +1674,10 @@ class _HostEditScreenState extends State<HostEditScreen> {
           onChanged: (v) => setState(() => _keyId = v ?? ''),
         ),
         if (_vaultKeys.isEmpty)
-          const Padding(
+          Padding(
             padding: EdgeInsets.only(top: 6),
             child: Text('密钥库是空的，可在「设置 → 密钥管理」生成或导入密钥',
-                style: TextStyle(color: Colors.white54, fontSize: 12)),
+                style: TextStyle(color: kSubText, fontSize: 12)),
           ),
         if (_keyId.isEmpty) ...[
           const SizedBox(height: 12),
@@ -1574,10 +1722,10 @@ class _HostEditScreenState extends State<HostEditScreen> {
                 obscureText: true,
                 decoration: const InputDecoration(labelText: '代理密码（可选）'))),
           ]),
-          const Padding(
+          Padding(
             padding: EdgeInsets.only(top: 6),
             child: Text('终端、SFTP、监控都会走这个代理',
-                style: TextStyle(color: Colors.white54, fontSize: 12)),
+                style: TextStyle(color: kSubText, fontSize: 12)),
           ),
         ],
         _section('面板快捷方式（宝塔 / n8n 等网页后台）'),
@@ -1616,15 +1764,15 @@ class _HostEditScreenState extends State<HostEditScreen> {
           icon: const Icon(Icons.add),
           label: const Text('添加快捷方式'),
         ),
-        const Padding(
+        Padding(
           padding: EdgeInsets.only(top: 6),
           child: Text('保存后在主机卡片右上角菜单里点按打开；没写 http 前缀会自动补 https://',
-              style: TextStyle(color: Colors.white54, fontSize: 12)),
+              style: TextStyle(color: kSubText, fontSize: 12)),
         ),
         const SizedBox(height: 24),
         ElevatedButton(
           style: ElevatedButton.styleFrom(
-              backgroundColor: kGreen, padding: const EdgeInsets.symmetric(vertical: 14)),
+              backgroundColor: kGreen, padding: EdgeInsets.symmetric(vertical: 14)),
           onPressed: _save,
           child: const Text('保存', style: TextStyle(color: Colors.white, fontSize: 16)),
         ),
@@ -2098,10 +2246,10 @@ class _TerminalSessionViewState extends State<_TerminalSessionView>
         style: OutlinedButton.styleFrom(
           minimumSize: const Size(44, 34),
           padding: const EdgeInsets.symmetric(horizontal: 6),
-          side: const BorderSide(color: Colors.white24),
+          side: BorderSide(color: kBorder),
         ),
         onPressed: () => _send(data),
-        child: Text(label, style: const TextStyle(fontSize: 12, color: Colors.white70)),
+        child: Text(label, style: TextStyle(fontSize: 12, color: kText)),
       ),
     );
   }
@@ -2566,39 +2714,39 @@ class _SftpScreenState extends State<SftpScreen> {
                   ? '目录' : fmtSize(item.attr.size))),
           if (!item.attr.isDirectory && isTextFileName(item.filename))
             ListTile(
-              leading: const Icon(Icons.edit_note, color: kAccent),
+              leading: Icon(Icons.edit_note, color: kAccent),
               title: const Text('在线编辑'),
               onTap: () { Navigator.pop(context); _editFile(item); },
             ),
           if (!item.attr.isDirectory)
             ListTile(
-              leading: const Icon(Icons.download, color: kAccent),
+              leading: Icon(Icons.download, color: kAccent),
               title: const Text('下载到手机'),
               onTap: () { Navigator.pop(context); _download(item); },
             ),
           if (!item.attr.isDirectory && isArchiveName(item.filename))
             ListTile(
-              leading: const Icon(Icons.unarchive, color: kAccent),
+              leading: Icon(Icons.unarchive, color: kAccent),
               title: const Text('解压到当前目录'),
               onTap: () { Navigator.pop(context); _extract(item); },
             ),
           ListTile(
-            leading: const Icon(Icons.archive, color: kAccent),
+            leading: Icon(Icons.archive, color: kAccent),
             title: const Text('打包压缩'),
             onTap: () { Navigator.pop(context); _compress([item.filename]); },
           ),
           ListTile(
-            leading: const Icon(Icons.drive_file_rename_outline, color: kAccent),
+            leading: Icon(Icons.drive_file_rename_outline, color: kAccent),
             title: const Text('重命名'),
             onTap: () { Navigator.pop(context); _rename(item); },
           ),
           ListTile(
-            leading: const Icon(Icons.lock_outline, color: kAccent),
+            leading: Icon(Icons.lock_outline, color: kAccent),
             title: const Text('改权限 (chmod)'),
             onTap: () { Navigator.pop(context); _chmod(item); },
           ),
           ListTile(
-            leading: const Icon(Icons.checklist, color: kAccent),
+            leading: Icon(Icons.checklist, color: kAccent),
             title: const Text('多选'),
             onTap: () {
               Navigator.pop(context);
@@ -2668,7 +2816,7 @@ class _SftpScreenState extends State<SftpScreen> {
             IconButton(icon: const Icon(Icons.arrow_upward),
                 tooltip: '上级目录', onPressed: _up),
             Expanded(child: Text(_path,
-                style: const TextStyle(fontSize: 13, color: kAccent),
+                style: TextStyle(fontSize: 13, color: kAccent),
                 overflow: TextOverflow.ellipsis)),
           ]),
         ),
@@ -2684,8 +2832,8 @@ class _SftpScreenState extends State<SftpScreen> {
                         ElevatedButton(onPressed: _init, child: const Text('重试')),
                       ])))
                   : _items.isEmpty
-                      ? const Center(child: Text('空目录',
-                          style: TextStyle(color: Colors.white54)))
+                      ? Center(child: Text('空目录',
+                          style: TextStyle(color: kSubText)))
                       : ListView.builder(
                           itemCount: _items.length,
                           itemBuilder: (_, i) {
@@ -2703,12 +2851,12 @@ class _SftpScreenState extends State<SftpScreen> {
                                           : Icons.radio_button_unchecked,
                                       color: selected
                                           ? kAccent
-                                          : Colors.white54)
+                                          : kSubText)
                                   : Icon(
                                       isDir
                                           ? Icons.folder
                                           : Icons.insert_drive_file,
-                                      color: isDir ? kAccent : Colors.white54,
+                                      color: isDir ? kAccent : kSubText,
                                     ),
                               title: Text(item.filename),
                               subtitle: isDir ? null : Text(fmtSize(item.attr.size)),
@@ -2959,17 +3107,17 @@ class _MonitorScreenState extends State<MonitorScreen> {
                 style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
-                    color: pct == null ? Colors.white54 : _pctColor(pct))),
+                    color: pct == null ? kSubText : _pctColor(pct))),
           ]),
           const SizedBox(height: 10),
           LinearProgressIndicator(
             value: pct == null ? 0 : (pct / 100).clamp(0, 1).toDouble(),
             minHeight: 8,
-            backgroundColor: Colors.white12,
-            color: pct == null ? Colors.white24 : _pctColor(pct),
+            backgroundColor: kBorder,
+            color: pct == null ? kBorder : _pctColor(pct),
           ),
           const SizedBox(height: 8),
-          Text(detail, style: const TextStyle(color: Colors.white60)),
+          Text(detail, style: TextStyle(color: kSubText)),
         ]),
       ),
     );
@@ -2980,7 +3128,7 @@ class _MonitorScreenState extends State<MonitorScreen> {
         child: Row(children: [
           SizedBox(
               width: 92,
-              child: Text(k, style: const TextStyle(color: Colors.white54))),
+              child: Text(k, style: TextStyle(color: kSubText))),
           Expanded(child: Text(v)),
         ]),
       );
@@ -3036,7 +3184,7 @@ class _MonitorScreenState extends State<MonitorScreen> {
                           child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                const Row(children: [
+                                Row(children: [
                                   Icon(Icons.dns, color: kAccent, size: 20),
                                   SizedBox(width: 8),
                                   Text('系统信息',
@@ -3067,7 +3215,7 @@ class _MonitorScreenState extends State<MonitorScreen> {
                           child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                const Row(children: [
+                                Row(children: [
                                   Icon(Icons.swap_vert, color: kAccent, size: 20),
                                   SizedBox(width: 8),
                                   Text('网络流量',
@@ -3083,11 +3231,11 @@ class _MonitorScreenState extends State<MonitorScreen> {
                               ]),
                         ),
                       ),
-                      const Padding(
+                      Padding(
                         padding: EdgeInsets.all(12),
                         child: Text('每 3 秒自动刷新，下拉可手动刷新',
                             textAlign: TextAlign.center,
-                            style: TextStyle(color: Colors.white38, fontSize: 12)),
+                            style: TextStyle(color: kSubText, fontSize: 12)),
                       ),
                     ],
                   ),
@@ -3228,9 +3376,9 @@ class _KeyManageScreenState extends State<KeyManageScreen> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('把下面整行追加到服务器的 ~/.ssh/authorized_keys，'
+                Text('把下面整行追加到服务器的 ~/.ssh/authorized_keys，'
                     '之后选这把密钥就能免密登录：',
-                    style: TextStyle(color: Colors.white60)),
+                    style: TextStyle(color: kSubText)),
                 const SizedBox(height: 12),
                 SelectableText(key.publicKey,
                     style: const TextStyle(fontSize: 12)),
@@ -3294,10 +3442,10 @@ class _KeyManageScreenState extends State<KeyManageScreen> {
         label: const Text('生成密钥', style: TextStyle(color: Colors.white)),
       ),
       body: _keys.isEmpty
-          ? const Center(
+          ? Center(
               child: Text('还没有密钥\n点右下角生成 Ed25519 密钥\n或右上角导入已有私钥',
                   textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.white54, fontSize: 15)))
+                  style: TextStyle(color: kSubText, fontSize: 15)))
           : ListView.builder(
               itemCount: _keys.length,
               itemBuilder: (_, i) {
@@ -3306,7 +3454,7 @@ class _KeyManageScreenState extends State<KeyManageScreen> {
                   color: kSurface,
                   margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                   child: ListTile(
-                    leading: const Icon(Icons.key, color: kAccent, size: 28),
+                    leading: Icon(Icons.key, color: kAccent, size: 28),
                     title: Text(k.name,
                         style: const TextStyle(fontWeight: FontWeight.bold)),
                     subtitle: Text('${k.type} · ${_dateText(k.createdAt)} 创建'),
@@ -3357,7 +3505,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _section(String title) => Padding(
         padding: const EdgeInsets.fromLTRB(16, 20, 16, 4),
         child: Text(title,
-            style: const TextStyle(
+            style: TextStyle(
                 color: kAccent, fontSize: 13, fontWeight: FontWeight.bold)),
       );
 
@@ -3532,16 +3680,99 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('设置')),
       body: ListView(children: [
+        _section('外观'),
+        ListTile(
+          leading: Icon(Icons.color_lens, color: kAccent),
+          title: const Text('应用主题'),
+          subtitle: Text('当前：${curTheme.name}，点选立即全 App 生效'),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 3,
+              mainAxisSpacing: 10,
+              crossAxisSpacing: 10,
+              childAspectRatio: 0.95,
+            ),
+            itemCount: kAppThemes.length,
+            itemBuilder: (context, i) {
+              final t = kAppThemes[i];
+              final selected = appThemeId.value == t.id;
+              return InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: () async {
+                  await setAppTheme(t.id);
+                  if (mounted) setState(() {});
+                },
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: t.bg,
+                    border: Border.all(
+                      color: selected ? t.accent : t.border,
+                      width: selected ? 2 : 1,
+                    ),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  padding: const EdgeInsets.all(8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        height: 14,
+                        decoration: BoxDecoration(
+                          color: t.appBar,
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(color: t.border),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(children: [
+                        Text('Aa',
+                            style: TextStyle(
+                                color: t.text,
+                                fontSize: 15,
+                                fontWeight: FontWeight.bold)),
+                        const Spacer(),
+                        if (selected)
+                          Icon(Icons.check_circle, color: t.accent, size: 18),
+                      ]),
+                      const SizedBox(height: 6),
+                      Row(children: [
+                        for (final c in [t.accent, t.secondary, t.surface, t.subText])
+                          Container(
+                            width: 11, height: 11,
+                            margin: const EdgeInsets.only(right: 4),
+                            decoration: BoxDecoration(
+                                color: c,
+                                shape: BoxShape.circle,
+                                border: Border.all(color: t.border)),
+                          ),
+                      ]),
+                      const Spacer(),
+                      Text(t.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: t.text, fontSize: 12)),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
         _section('安全'),
         SwitchListTile(
-          secondary: const Icon(Icons.fingerprint, color: kAccent),
+          secondary: Icon(Icons.fingerprint, color: kAccent),
           title: const Text('指纹/面容解锁'),
           subtitle: const Text('开启后启动 App 需验证身份'),
           value: _st.biometric,
           onChanged: _toggleBiometric,
         ),
         ListTile(
-          leading: const Icon(Icons.key, color: kAccent),
+          leading: Icon(Icons.key, color: kAccent),
           title: const Text('密钥管理'),
           subtitle: const Text('生成/导入 SSH 密钥，主机可选用免密登录'),
           trailing: const Icon(Icons.chevron_right),
@@ -3550,14 +3781,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         _section('终端'),
         ListTile(
-          leading: const Icon(Icons.text_fields, color: kAccent),
+          leading: Icon(Icons.text_fields, color: kAccent),
           title: const Text('终端字体大小'),
           subtitle: Text('当前 ${_st.fontSize.toStringAsFixed(0)}，进终端页生效'),
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Row(children: [
-            const Text('10', style: TextStyle(color: Colors.white54)),
+            Text('10', style: TextStyle(color: kSubText)),
             Expanded(
               child: Slider(
                 value: _st.fontSize,
@@ -3567,10 +3798,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 onChangeEnd: (v) => saveSetting('term_font_size', v),
               ),
             ),
-            const Text('20', style: TextStyle(color: Colors.white54)),
+            Text('20', style: TextStyle(color: kSubText)),
           ]),
         ),
-        const ListTile(
+        ListTile(
           leading: Icon(Icons.palette, color: kAccent),
           title: Text('终端配色主题'),
         ),
@@ -3600,7 +3831,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   decoration: BoxDecoration(
                     color: th.background,
                     border: Border.all(
-                      color: selected ? kAccent : Colors.white24,
+                      color: selected ? kAccent : kBorder,
                       width: selected ? 2 : 1,
                     ),
                     borderRadius: BorderRadius.circular(10),
@@ -3617,7 +3848,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 fontWeight: FontWeight.bold)),
                         const Spacer(),
                         if (selected)
-                          const Icon(Icons.check_circle,
+                          Icon(Icons.check_circle,
                               color: kAccent, size: 18),
                       ]),
                       const SizedBox(height: 6),
@@ -3645,7 +3876,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         _section('连接'),
         ListTile(
-          leading: const Icon(Icons.timer, color: kAccent),
+          leading: Icon(Icons.timer, color: kAccent),
           title: const Text('连接超时'),
           subtitle: Text('当前 ${_st.timeout} 秒，连接服务器时生效'),
         ),
@@ -3664,7 +3895,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ]),
         ),
         SwitchListTile(
-          secondary: const Icon(Icons.light_mode, color: kAccent),
+          secondary: Icon(Icons.light_mode, color: kAccent),
           title: const Text('终端保持屏幕常亮'),
           subtitle: const Text('在终端页时屏幕不熄灭'),
           value: _st.keepScreenOn,
@@ -3674,7 +3905,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           },
         ),
         SwitchListTile(
-          secondary: const Icon(Icons.autorenew, color: kAccent),
+          secondary: Icon(Icons.autorenew, color: kAccent),
           title: const Text('断线自动重连'),
           subtitle: const Text('终端断开后每 3 秒重试，最多 5 次'),
           value: _st.autoReconnect,
@@ -3684,7 +3915,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           },
         ),
         ListTile(
-          leading: const Icon(Icons.battery_saver, color: kAccent),
+          leading: Icon(Icons.battery_saver, color: kAccent),
           title: const Text('后台保活'),
           subtitle: const Text('终端已开启心跳保活；点这里去系统设置把本 App 电池设为「不限制」，切后台更不容易断'),
           isThreeLine: true,
@@ -3693,7 +3924,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         _section('新主机默认值'),
         ListTile(
-          leading: const Icon(Icons.person, color: kAccent),
+          leading: Icon(Icons.person, color: kAccent),
           title: const Text('默认用户名'),
           subtitle: Text(_st.defaultUsername),
           trailing: const Icon(Icons.chevron_right),
@@ -3706,7 +3937,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           },
         ),
         ListTile(
-          leading: const Icon(Icons.numbers, color: kAccent),
+          leading: Icon(Icons.numbers, color: kAccent),
           title: const Text('默认端口'),
           subtitle: Text('${_st.defaultPort}'),
           trailing: const Icon(Icons.chevron_right),
@@ -3726,7 +3957,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         _section('快捷指令'),
         ListTile(
-          leading: const Icon(Icons.bolt, color: kAccent),
+          leading: Icon(Icons.bolt, color: kAccent),
           title: const Text('快捷指令管理'),
           subtitle: const Text('增删终端页的快捷指令'),
           trailing: const Icon(Icons.chevron_right),
@@ -3735,7 +3966,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         _section('更新'),
         SwitchListTile(
-          secondary: const Icon(Icons.update, color: kAccent),
+          secondary: Icon(Icons.update, color: kAccent),
           title: const Text('启动自动检查更新'),
           subtitle: const Text('关闭后启动不检查，手动检查仍可用'),
           value: _st.autoCheckUpdate,
@@ -3745,7 +3976,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           },
         ),
         ListTile(
-          leading: const Icon(Icons.system_update, color: kAccent),
+          leading: Icon(Icons.system_update, color: kAccent),
           title: const Text('检查更新'),
           subtitle: Text('当前版本 $_versionName'),
           trailing: const Icon(Icons.chevron_right),
@@ -3753,14 +3984,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         _section('数据'),
         ListTile(
-          leading: const Icon(Icons.upload_file, color: kAccent),
+          leading: Icon(Icons.upload_file, color: kAccent),
           title: const Text('导出主机配置'),
           subtitle: const Text('保存为 JSON 到下载目录（含密码私钥）'),
           trailing: const Icon(Icons.chevron_right),
           onTap: _exportHosts,
         ),
         ListTile(
-          leading: const Icon(Icons.file_download, color: kAccent),
+          leading: Icon(Icons.file_download, color: kAccent),
           title: const Text('导入主机配置'),
           subtitle: const Text('选 JSON 文件合并导入，重复自动跳过'),
           trailing: const Icon(Icons.chevron_right),
@@ -3775,7 +4006,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         _section('关于'),
         ListTile(
-          leading: const Icon(Icons.terminal, color: kAccent),
+          leading: Icon(Icons.terminal, color: kAccent),
           title: const Text('Mobile SSH Pro'),
           subtitle: Text('版本 $_versionName\n更新源 weshoes.cn/app/mobile-ssh'),
           isThreeLine: true,
@@ -3878,15 +4109,15 @@ class _SnippetManageScreenState extends State<SnippetManageScreen> {
         child: const Icon(Icons.add, color: Colors.white),
       ),
       body: _snippets.isEmpty
-          ? const Center(child: Text('还没有快捷指令\n点右下角 + 添加',
+          ? Center(child: Text('还没有快捷指令\n点右下角 + 添加',
               textAlign: TextAlign.center,
-              style: TextStyle(color: Colors.white54)))
+              style: TextStyle(color: kSubText)))
           : ListView.builder(
               itemCount: _snippets.length,
               itemBuilder: (_, i) {
                 final s = _snippets[i];
                 return ListTile(
-                  leading: const Icon(Icons.bolt, color: kAccent),
+                  leading: Icon(Icons.bolt, color: kAccent),
                   title: Text(s.title),
                   subtitle: Text(s.autoEnter ? '${s.command} ⏎' : s.command),
                   trailing: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -4036,12 +4267,12 @@ class _DockerScreenState extends State<DockerScreen> {
               onTap: () { Navigator.pop(context); _action(c, 'stop', '停止'); },
             ),
           ListTile(
-            leading: const Icon(Icons.restart_alt, color: kAccent),
+            leading: Icon(Icons.restart_alt, color: kAccent),
             title: const Text('重启'),
             onTap: () { Navigator.pop(context); _action(c, 'restart', '重启'); },
           ),
           ListTile(
-            leading: const Icon(Icons.article, color: kAccent),
+            leading: Icon(Icons.article, color: kAccent),
             title: const Text('查看日志'),
             onTap: () {
               Navigator.pop(context);
@@ -4073,15 +4304,15 @@ class _DockerScreenState extends State<DockerScreen> {
               ? Center(child: Padding(
                   padding: const EdgeInsets.all(24),
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    const Icon(Icons.view_in_ar, size: 48, color: Colors.white38),
+                    Icon(Icons.view_in_ar, size: 48, color: kSubText),
                     const SizedBox(height: 12),
                     Text(_error!, textAlign: TextAlign.center),
                     const SizedBox(height: 16),
                     ElevatedButton(onPressed: _connect, child: const Text('重试')),
                   ])))
               : _containers.isEmpty
-                  ? const Center(child: Text('这台服务器上没有容器',
-                      style: TextStyle(color: Colors.white54)))
+                  ? Center(child: Text('这台服务器上没有容器',
+                      style: TextStyle(color: kSubText)))
                   : RefreshIndicator(
                       onRefresh: _refresh,
                       child: ListView.builder(
